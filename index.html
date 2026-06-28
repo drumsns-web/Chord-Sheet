@@ -165,6 +165,11 @@
       <select id="gridSel"><option value="1">4分（1拍1マス）</option><option value="2" selected>8分（1拍2マス）</option><option value="4">16分（1拍4マス）</option></select>
     </div>
     <div class="set-row">
+      <span class="lab">整形</span>
+      <span class="lab" style="min-width:auto">1小節のコード数</span>
+      <select id="cpbSel"><option value="2">2</option><option value="3">3</option><option value="4" selected>4</option><option value="6">6</option></select>
+    </div>
+    <div class="set-row">
       <span class="lab">色</span>
       <label class="swatch">コード <input type="color" id="cChord" value="#0c6b72"></label>
       <label class="swatch">歌詞 <input type="color" id="cLyric" value="#21302f"></label>
@@ -187,9 +192,11 @@
       <button data-ins="\n見出し：\n" data-caret="4">見出し</button>
       <button id="sampleBtn">サンプル</button>
     </div>
+    <div id="fmtHint" class="legend" hidden style="margin:0 0 8px">コードが歌詞の上に並んだ「整列テキスト」を検知しました。<b>整形</b>で記法に変換できます。</div>
     <textarea id="src" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
     <div class="ed-foot">
       <button class="primary" id="apply">反映</button>
+      <button id="formatBtn">整形</button>
       <button id="copyBtn">コピー</button>
       <button id="printBtn">印刷</button>
       <button id="legendBtn">記号ヘルプ</button>
@@ -201,6 +208,7 @@
       <div><code>|</code> 小節線。グリッドは各小節を「拍×分割」で表示します</div>
       <div>行末に <code>：</code> でセクション見出し（例 <code>サビ：</code>）</div>
       <div><code>[⌒]</code> のように中身を空にすると、コードなしのリズムだけ置けます</div>
+      <div><b>整形</b>：コードが歌詞の上に並んだテキストを貼って押すと、<code>[コード]歌詞</code>に変換し小節線を入れます（おおよそ）</div>
     </div>
   </div>
 </div>
@@ -212,7 +220,8 @@
 const $=s=>document.querySelector(s);
 const els={};
 ["title","origKey","nowKey","shift","origSel","down","up","reset","vLyric","vGrid","gear",
- "settings","meterSel","gridSel","cChord","cLyric","cBeat","resetSet","stage",
+ "settings","meterSel","gridSel","cChord","cLyric","cBeat","cpbSel","resetSet","stage",
+ "formatBtn","fmtHint",
  "editor","edHandle","edState","src","apply","copyBtn","printBtn","legendBtn","legend","sampleBtn","toast"]
  .forEach(id=>els[id]=document.getElementById(id));
 
@@ -230,7 +239,7 @@ function transposeChord(tok,shift,flats){if(!tok)return tok;
     const nr=transposeRoot(root,shift,flats);const nb=bass?"/"+transposeRoot(bass,shift,flats):"";return nr+q+nb;});}
 
 /* ---- 状態 ---- */
-let state={title:"海まで5分",origKey:"E",shift:0,view:"lyric",meter:4,grid:2,
+let state={title:"海まで5分",origKey:"E",shift:0,view:"lyric",meter:4,grid:2,chordsPerBar:4,
   colors:{chord:"#0c6b72",lyric:"#21302f",beat:"#e0492f"},src:""};
 const STORE="kuifu.v2";
 function origIndex(){return Math.max(0,SHARP.indexOf(state.origKey));}
@@ -372,6 +381,54 @@ function render(){
   saveState();
 }
 
+/* ---- 整列テキストの取り込み ---- */
+const CHORD_TOK=/^[A-G][#b]?[A-Za-z0-9+()#]*(\/[A-G][#b]?)?$/;
+function impCJK(s){return /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/.test(s);}
+function impChordLine(s){const t=s.trim();if(!t)return false;if(impCJK(s))return false;return t.split(/\s+/).every(x=>CHORD_TOK.test(x));}
+function impHeader(s){return /^\s*.+[:\uff1a]\s*$/.test(s)&&!/\[/.test(s);}
+function impW(ch){return /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u3000-\u303f\u3040-\u30ff\u31f0-\u31ff\u3200-\u33ff\u3400-\u9fff]/.test(ch)?2:1;}
+function impCols(line){const r=[];const re=/\S+/g;let m;while((m=re.exec(line)))r.push({chord:m[0],col:m.index});return r;}
+function impClean(s){return s.replace(/ {2,}/g," ").trim();}
+function impEmit(N){let n=0;return c=>{const pre=(n>0&&n%N===0)?" | ":"";n++;return pre+"["+c+"]";};}
+function impPair(cl,ly,N){
+  const chords=impCols(cl);const chars=[...ly];
+  const colAt=[];let c=0;for(const ch of chars){colAt.push(c);c+=impW(ch);}const total=c;
+  const ins=chars.map(()=>[]);const tail=[];
+  chords.forEach(({chord,col})=>{
+    if(col>=total){tail.push(chord);return;}
+    let idx=0;for(let i=0;i<colAt.length;i++){if(colAt[i]<=col)idx=i;else break;}
+    ins[idx].push(chord);
+  });
+  const em=impEmit(N);let out="";
+  for(let i=0;i<chars.length;i++){ins[i].forEach(x=>out+=em(x));out+=chars[i];}
+  tail.forEach(x=>out+=em(x));
+  return impClean(out);
+}
+function impOnly(cl,N){const em=impEmit(N);return impClean(impCols(cl).map(o=>em(o.chord)).join(""));}
+function importAligned(text,N){
+  const lines=text.replace(/\r/g,"").split("\n");const out=[];let i=0;
+  while(i<lines.length){
+    const line=lines[i];
+    if(line.trim()===""){out.push("");i++;continue;}
+    if(impHeader(line)){out.push(line.trim());i++;continue;}
+    if(impChordLine(line)){
+      const nx=lines[i+1];
+      if(nx!==undefined&&nx.trim()!==""&&!impChordLine(nx)&&!impHeader(nx)){out.push(impPair(line,nx,N));i+=2;}
+      else{out.push(impOnly(line,N));i++;}
+    }else{out.push(line.replace(/\s+$/,""));i++;}
+  }
+  return out.join("\n");
+}
+function looksAligned(text){
+  if(text.includes("[")&&text.includes("]"))return false;
+  return text.split(/\r?\n/).some(impChordLine);
+}
+function refreshFmtHint(){els.fmtHint.hidden=!looksAligned(els.src.value);}
+els.formatBtn.onclick=()=>{
+  const conv=importAligned(els.src.value,state.chordsPerBar);
+  els.src.value=conv;state.src=conv;refreshFmtHint();render();toast("整形しました");
+};
+
 /* ---- 保存 ---- */
 function saveState(){try{localStorage.setItem(STORE,JSON.stringify(state));}catch(e){}}
 function loadState(){try{const s=JSON.parse(localStorage.getItem(STORE)||"null");
@@ -399,6 +456,7 @@ els.gear.onclick=()=>els.settings.classList.toggle("open");
 
 els.meterSel.onchange=()=>{state.meter=Number(els.meterSel.value);render();};
 els.gridSel.onchange=()=>{state.grid=Number(els.gridSel.value);render();};
+els.cpbSel.onchange=()=>{state.chordsPerBar=Number(els.cpbSel.value);};
 els.cChord.oninput=()=>{state.colors.chord=els.cChord.value;render();};
 els.cLyric.oninput=()=>{state.colors.lyric=els.cLyric.value;render();};
 els.cBeat.oninput=()=>{state.colors.beat=els.cBeat.value;render();};
@@ -408,7 +466,7 @@ els.resetSet.onclick=()=>{state.colors={chord:"#0c6b72",lyric:"#21302f",beat:"#e
 function openEditor(o){els.editor.classList.toggle("open",o);els.edState.textContent=o?"（タップで閉じる）":"（タップで開く）";}
 els.edHandle.onclick=()=>openEditor(!els.editor.classList.contains("open"));
 els.apply.onclick=()=>{state.src=els.src.value;render();toast("反映しました");};
-els.src.addEventListener("input",()=>{state.src=els.src.value;render();});
+els.src.addEventListener("input",()=>{state.src=els.src.value;refreshFmtHint();render();});
 
 document.querySelectorAll(".palette [data-ins]").forEach(b=>{b.onclick=()=>{
   const ta=els.src;let ins=b.dataset.ins.replace(/\\n/g,"\n");
@@ -440,8 +498,9 @@ els.sampleBtn.onclick=()=>{els.src.value=SAMPLE;state.src=SAMPLE;state.title="�
 loadState();buildKeySelect();
 if(!state.src)state.src=SAMPLE;
 els.src.value=state.src;els.origSel.value=state.origKey;
-els.meterSel.value=String(state.meter);els.gridSel.value=String(state.grid);
+els.meterSel.value=String(state.meter);els.gridSel.value=String(state.grid);els.cpbSel.value=String(state.chordsPerBar);
 els.cChord.value=state.colors.chord;els.cLyric.value=state.colors.lyric;els.cBeat.value=state.colors.beat;
+refreshFmtHint();
 render();
 </script>
 </body>
